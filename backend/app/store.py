@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from app.seed import SEED_ROWS
@@ -12,9 +13,36 @@ from app.seed import SEED_ROWS
 
 class Store:
     def __init__(self) -> None:
+        # 动作接口在同步线程池里执行，同一预警可能被多个值班窗口同时提交；
+        # 用可重入锁把「校验 + 落库 + 生成凭据」收成一个原子步骤。
+        self.lock = threading.RLock()
+        self.reset()
+
+    def reset(self) -> None:
+        """把内存数据恢复为示例数据，供测试与本地重放场景使用。"""
         self._tables: dict[str, list[dict[str, Any]]] = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        # 发布凭据是动作产生的一次性授权，不登记为业务模块（不出现在导航和概览里）。
+        self.publication_credentials: list[dict[str, Any]] = []
+        self._credential_seq = 0
+        # 启用记录按「发布凭据 + 场所」幂等，重复提交不会追加第二份。
+        self.shelter_activations: list[dict[str, Any]] = []
+        self._activation_seq = 0
+
+    def next_credential_id(self) -> int:
+        self._credential_seq += 1
+        return self._credential_seq
+
+    def next_activation_id(self) -> int:
+        self._activation_seq += 1
+        return self._activation_seq
+
+    def credentials(self) -> list[dict[str, Any]]:
+        return self.publication_credentials
+
+    def activations(self) -> list[dict[str, Any]]:
+        return self.shelter_activations
 
     def module_names(self) -> list[str]:
         return sorted(self._tables)

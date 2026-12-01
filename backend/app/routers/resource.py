@@ -6,10 +6,11 @@ import io
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services.errors import ActionInterrupted
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -92,7 +93,16 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult | JSONResponse:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    try:
+        entry, message = service.run_action(entry_id, payload.action.strip())
+    except ActionInterrupted as exc:
+        # 业务已受理但回执中断：返回非 2xx，消息明确让人按原记录重试，
+        # 避免页面出现「报错但状态已变」的错位。
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"ok": False, "message": exc.message, "interrupted": True},
+        )
+    # 被业务规则拦下的动作在领域服务里返回 entry=None，这里统一按失败回执。
     return ActionResult(ok=entry is not None, message=message, entry=entry)

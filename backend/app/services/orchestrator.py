@@ -110,8 +110,11 @@ def on_damage_summarized(damage_id: int) -> dict[str, Any]:
 def on_warning_published(warning_id: int) -> dict[str, Any]:
     """预警发布后影响避难场所启用状态。
 
-    找到同灾害事件的避难场所，将其状态从草稿推进为待准备。
+    只推进发布范围内、同灾害事件的避难场所；无关区域保持原有安排。
+    实际落库由发布凭据负责，这里返回本次推进的场所摘要，便于动作回执说明。
     """
+    from app.services import publication
+
     warning = store.find("warning", warning_id)
     if warning is None:
         return {"affected_shelters": 0, "error": "预警不存在"}
@@ -120,15 +123,15 @@ def on_warning_published(warning_id: int) -> dict[str, Any]:
     if disaster_id is None:
         return {"affected_shelters": 0, "error": "预警未关联灾害事件"}
 
-    affected = 0
-    for shelter in store.rows("shelter"):
-        if shelter.get("disaster_event_id") == disaster_id and shelter.get("status") == "草稿":
-            shelter["status"] = "待准备"
-            shelter["pending"] = True
-            shelter["warning_id"] = warning_id
-            affected += 1
-
-    return {"affected_shelters": affected, "预警编号": warning.get("预警编号")}
+    credential, _ = publication.ensure_publication(warning)
+    result = publication.prepare_warning_shelters(warning, credential)
+    prepared = result["prepared"]
+    return {
+        "affected_shelters": len(prepared),
+        "未完成场所": result["pending"],
+        "预警编号": warning.get("预警编号"),
+        "凭据编号": credential.get("凭据编号"),
+    }
 
 
 def check_material_stock(material_name: str, quantity: int) -> dict[str, Any]:

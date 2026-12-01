@@ -78,3 +78,31 @@ npm run dev
   `frontend/src/domain/<模块>.ts`，用于承载业务逻辑。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+- 预警确认接收是「先受理、后回执」：状态与发布凭据在受理时落库，回执中断
+  返回非 2xx（消息含「请勿重新登记预警」），按原预警重试即可找回同一份凭据。
+- 一份预警只有一份有效发布凭据；重复提交只累加接收次数。
+- 避难场所办理启用必须消费本场所的发布凭据；发布范围没覆盖的场所保持原安排。
+- 解除预警只收回尚未启用场所的准备授权，已启用场所保留原启用记录办离场收尾。
+
+## 预警 → 场所演练
+
+```bash
+# 1. 模拟接下来 2 次确认接收在受理后丢失回包（两个值班窗口重提）
+curl -X POST 'http://127.0.0.1:8000/api/cross-module/simulate-receipt-loss?times=2'
+# 2. 对预警3（示例：暴雨只覆盖甲区江岸区）执行确认接收，会收到中断回执
+curl -X POST http://127.0.0.1:8000/api/warning/3/actions \
+  -H 'Content-Type: application/json' -d '{"action":"确认接收"}'
+# 3. 查看发布凭据与各场所真实准备结果
+curl http://127.0.0.1:8000/api/cross-module/publications
+curl http://127.0.0.1:8000/api/cross-module/shelter-readiness
+# 4. 甲场所(5)可启用，乙场所(6)不在发布范围会提示保持原安排
+curl -X POST http://127.0.0.1:8000/api/shelter/5/actions \
+  -H 'Content-Type: application/json' -d '{"action":"确认准备"}'
+# 5. 解除预警：收回未启用场所的授权，已启用场所保留原启用记录
+curl -X POST http://127.0.0.1:8000/api/warning/3/actions \
+  -H 'Content-Type: application/json' -d '{"action":"解除预警"}'
+```
+
+前端「预警发布」页可直接点「模拟回执丢失」后对待确认预警点确认接收，
+页面会同时显示中断提示、刷新后的真实状态和重试按钮；
+「避难场所」页会列出每个场所等待的预警、发布凭据和准备结果。
